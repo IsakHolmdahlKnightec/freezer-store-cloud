@@ -1,4 +1,6 @@
 """Software rollouts on the fake store and a controlled clock."""
+from datetime import UTC, datetime
+
 import httpx
 import pytest
 
@@ -17,7 +19,7 @@ from storecloud.rollout import (
     UnknownFreezer,
     UnknownVersion,
 )
-from storecloud.storeapi import StoreApi, StoreApiError
+from storecloud.storeapi import Install, StoreApi, StoreApiError
 
 NEW = "2.0.0"
 ALL = [f"frys-{n:02d}" for n in range(1, 11)]
@@ -272,3 +274,15 @@ def test_failed_install_is_sent_again(manager, clock, fast_store):
     assert states(manager.list()[0]) == {"frys-01": SENT}
     run_until_done(manager, clock)
     assert manager.list()[0].state == COMPLETED
+
+
+def test_stale_installed_record_of_another_version_does_not_complete(manager, fast_store):
+    # The freezer's latest install is an older install of NEW; it runs 1.4.2 now.
+    fast_store.freezers["frys-01"].install = Install(
+        id="old", freezer_id="frys-01", version=NEW, state="installed", progress_pct=100,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    manager.start(NEW, ["frys-01"])
+    manager.run_once()
+    assert states(manager.list()[0]) == {"frys-01": SENT}
+    assert len(fast_store.all_installs()) == 1

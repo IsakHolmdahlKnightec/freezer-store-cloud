@@ -29,7 +29,9 @@ RUNNING = "running"
 COMPLETED = "completed"
 
 # The store API's install states that mean the freezer is busy with the rollout's version.
-_STORE_STATES = {"downloading": DOWNLOADING, "installing": INSTALLING, "installed": INSTALLED}
+# "installed" is not one of them: a finished install of an older version can linger as the
+# latest install, so completion is decided by the freezer's software_version alone.
+_STORE_STATES = {"downloading": DOWNLOADING, "installing": INSTALLING}
 
 
 class UnknownVersion(Exception):
