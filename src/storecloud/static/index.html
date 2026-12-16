@@ -31,6 +31,14 @@
   main { padding: 0 24px 40px; max-width: 1200px; margin: 0 auto; }
   .muted { color: var(--mist); }
   .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  a { color: var(--ice); }
+
+  /* Navigation between screens */
+  nav { display: flex; gap: 6px; margin-left: auto; }
+  nav a { color: var(--mist); text-decoration: none; padding: 4px 12px; border-radius: 999px;
+          border: 1px solid transparent; }
+  nav a:hover { color: var(--frost); }
+  nav a.current { color: var(--ice); border-color: var(--line); }
 
   /* Figures: one row of key numbers */
   .figures { display: flex; gap: var(--gap); flex-wrap: wrap; margin-top: 20px; }
@@ -65,26 +73,76 @@
        font-weight: 600; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   td { padding: 9px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
   tr:last-child td { border-bottom: 0; }
+  tr.link { cursor: pointer; }
+  tr.link:hover td { background: #1a3049; }
   .empty { padding: 18px; color: var(--mist); background: var(--panel); border: 1px dashed var(--line);
            border-radius: var(--radius); }
   .banner { margin-top: 20px; padding: 10px 14px; border: 1px solid var(--warn); color: var(--warn);
             border-radius: var(--radius); }
+  .banner.hot { border-color: var(--hot); color: var(--hot); }
+
+  /* Rollout form */
+  form.rollout { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+                 padding: 14px 16px; display: grid; gap: 12px; }
+  form.rollout label.inline { display: flex; gap: 8px; align-items: center; }
+  form.rollout select, form.rollout button {
+    font: inherit; color: var(--frost); background: var(--night); border: 1px solid var(--line);
+    border-radius: 6px; padding: 6px 10px; }
+  form.rollout button { color: var(--ice); cursor: pointer; justify-self: start; }
+  form.rollout button:disabled { color: var(--mist); cursor: default; }
+  .checks { display: grid; gap: 6px; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .checks label { font-family: var(--mono); font-size: 13px; }
+  .muted-line { color: var(--mist); font-size: 13px; }
+  .back { display: inline-block; margin-bottom: 4px; }
+  .stack > * + * { margin-top: 12px; }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
 <header>
-  <h1><span id="store">Store</span> · freezers</h1>
+  <h1><span id="store">Store</span> · <span id="screen-name">freezers</span></h1>
   <span class="muted" id="synced"></span>
+  <nav>
+    <a href="#/" data-nav="dashboard">Dashboard</a>
+    <a href="#/rollouts" data-nav="rollouts">Rollouts</a>
+  </nav>
 </header>
 <main>
   <div class="banner" id="error" hidden></div>
-  <div class="figures" id="figures"></div>
 
-  <h2>Freezers</h2>
-  <div class="cards" id="cards"></div>
+  <section id="view-dashboard">
+    <div class="figures" id="figures"></div>
 
-  <h2>Maintenance requests</h2>
-  <div id="maintenance"></div>
+    <h2>Freezers</h2>
+    <div class="cards" id="cards"></div>
+
+    <h2>Maintenance requests</h2>
+    <div id="maintenance"></div>
+  </section>
+
+  <section id="view-rollouts" hidden>
+    <h2>Start a rollout</h2>
+    <form class="rollout" id="start-form">
+      <div class="banner hot" id="start-error" hidden></div>
+      <label class="inline">Version
+        <select id="version" required></select>
+      </label>
+      <div>
+        <div class="muted-line">Freezers (leave all unchecked for every freezer not on this version)</div>
+        <div class="checks" id="freezer-checks"></div>
+      </div>
+      <button type="submit" id="start-button">Start rollout</button>
+    </form>
+
+    <h2>Rollouts</h2>
+    <div id="rollout-list"></div>
+  </section>
+
+  <section id="view-rollout" hidden>
+    <a class="back" href="#/rollouts">← All rollouts</a>
+    <div id="rollout-detail"></div>
+  </section>
 </main>
 <script>
 const el = (tag, cls, text) => {
@@ -95,6 +153,16 @@ const el = (tag, cls, text) => {
 };
 const degrees = value => value.toFixed(1) + " °C";
 const clock = iso => new Date(iso).toLocaleTimeString();
+const stamp = iso => iso ? new Date(iso).toLocaleString() : "–";
+
+const STATES = ["pending", "sent", "downloading", "installing", "installed"];
+const STATE_LABEL = {
+  pending: ["muted", "pending"], sent: ["warn", "sent"], downloading: ["warn", "downloading"],
+  installing: ["warn", "installing"], installed: ["ok", "installed"],
+};
+
+let freezersCache = [];
+let softwareCache = [];
 
 function figure(label, value) {
   const box = el("div", "figure");
@@ -141,27 +209,211 @@ function maintenanceTable(decisions) {
   return table;
 }
 
-async function refresh() {
+// ---- Dashboard ---------------------------------------------------------------
+
+async function refreshDashboard() {
+  const [summary, freezers, decisions] = await Promise.all(
+    ["/summary", "/freezers", "/maintenance-requests?limit=15"].map(u => fetch(u).then(r => r.json())));
+  freezersCache = freezers;
+  document.getElementById("store").textContent = summary.store || "Store";
+  document.getElementById("synced").textContent =
+    summary.last_sync ? "read from the store at " + clock(summary.last_sync) : "waiting for the store…";
+  const error = document.getElementById("error");
+  error.hidden = !summary.sync_error;
+  error.textContent = summary.sync_error ? "The store API cannot be read: " + summary.sync_error : "";
+  const software = Object.entries(summary.software).map(([v, n]) => `${v} × ${n}`).join("  ") || "–";
+  document.getElementById("figures").replaceChildren(
+    figure("Freezers", summary.freezers), figure("Online", summary.online),
+    figure("Offline", summary.offline), figure("Alarms", summary.alarms), figure("Software", software));
+  document.getElementById("cards").replaceChildren(...freezers.map(card));
+  document.getElementById("maintenance").replaceChildren(maintenanceTable(decisions));
+}
+
+// ---- Rollouts ----------------------------------------------------------------
+
+async function apiError(response) {
+  let message = `HTTP ${response.status}`;
   try {
-    const [summary, freezers, decisions] = await Promise.all(
-      ["/summary", "/freezers", "/maintenance-requests?limit=15"].map(u => fetch(u).then(r => r.json())));
-    document.getElementById("store").textContent = summary.store || "Store";
-    document.getElementById("synced").textContent =
-      summary.last_sync ? "read from the store at " + clock(summary.last_sync) : "waiting for the store…";
-    const error = document.getElementById("error");
-    error.hidden = !summary.sync_error;
-    error.textContent = summary.sync_error ? "The store API cannot be read: " + summary.sync_error : "";
-    const software = Object.entries(summary.software).map(([v, n]) => `${v} × ${n}`).join("  ") || "–";
-    document.getElementById("figures").replaceChildren(
-      figure("Freezers", summary.freezers), figure("Online", summary.online),
-      figure("Offline", summary.offline), figure("Alarms", summary.alarms), figure("Software", software));
-    document.getElementById("cards").replaceChildren(...freezers.map(card));
-    document.getElementById("maintenance").replaceChildren(maintenanceTable(decisions));
+    const body = await response.json();
+    const detail = body.detail;
+    if (detail && typeof detail === "object") message = detail.message || detail.code || message;
+    else if (typeof detail === "string") message = detail;
+    else if (Array.isArray(detail)) message = detail.map(d => d.msg).join("; ");
+  } catch (ignored) { /* not JSON */ }
+  return message;
+}
+
+function rolloutTag(state) {
+  return state === "completed" ? el("span", "tag done", "completed") : el("span", "tag run", "running");
+}
+
+function progressSummary(rollout) {
+  const done = rollout.freezers.filter(f => f.state === "installed").length;
+  return `${done} / ${rollout.freezers.length} installed`;
+}
+
+function rolloutTable(rollouts) {
+  if (!rollouts.length) return el("div", "empty", "No rollouts yet.");
+  const table = el("table");
+  const head = el("tr");
+  ["Started", "Version", "State", "Progress", "Finished"].forEach(t => head.append(el("th", "", t)));
+  table.append(head);
+  for (const r of rollouts) {
+    const row = el("tr", "link");
+    row.dataset.id = r.id;
+    row.addEventListener("click", () => { location.hash = `#/rollouts/${r.id}`; });
+    row.append(el("td", "num", stamp(r.created_at)), el("td", "num", r.version),
+               el("td"), el("td", "num", progressSummary(r)), el("td", "num", stamp(r.finished_at)));
+    row.children[2].append(rolloutTag(r.state));
+    table.append(row);
+  }
+  return table;
+}
+
+function freezerStateTable(rollout) {
+  const table = el("table");
+  const head = el("tr");
+  ["Freezer", "Software", "State"].forEach(t => head.append(el("th", "", t)));
+  table.append(head);
+  const current = new Map(freezersCache.map(f => [f.id, f]));
+  for (const f of rollout.freezers) {
+    const row = el("tr");
+    const [tone, label] = STATE_LABEL[f.state] || ["muted", f.state];
+    const state = el("td");
+    state.append(el("span", "tag " + tone, label));
+    const freezer = current.get(f.freezer_id);
+    row.append(el("td", "", f.freezer_id), el("td", "num", freezer ? freezer.software_version : "–"), state);
+    table.append(row);
+  }
+  return table;
+}
+
+function rolloutDetail(rollout) {
+  const box = el("div", "stack");
+  const head = el("div", "");
+  head.append(el("h2", "", `Rollout ${rollout.id} · ${rollout.version}`));
+  head.append(" ", rolloutTag(rollout.state));
+  head.append(el("span", "muted", `  started ${stamp(rollout.created_at)}` +
+    (rollout.finished_at ? `, finished ${stamp(rollout.finished_at)}` : "")));
+  box.append(head, el("div", "muted-line", progressSummary(rollout)), freezerStateTable(rollout));
+  return box;
+}
+
+async function renderRolloutList() {
+  const rollouts = await fetch("/rollouts").then(r => r.json());
+  document.getElementById("rollout-list").replaceChildren(rolloutTable(rollouts));
+}
+
+async function renderRollout(id) {
+  const [response, freezers] = await Promise.all(
+    [`/rollouts/${id}`, "/freezers"].map(u => fetch(u)));
+  const box = document.getElementById("rollout-detail");
+  if (!response.ok) {
+    box.replaceChildren(el("div", "banner hot", `Rollout ${id} not found.`));
+    return;
+  }
+  if (freezers.ok) freezersCache = await freezers.json();
+  const rollout = await response.json();
+  box.replaceChildren(rolloutDetail(rollout));
+  return rollout;
+}
+
+async function loadFormOptions() {
+  const [software, freezers] = await Promise.all(
+    ["/software", "/freezers"].map(u => fetch(u).then(r => r.json())));
+  softwareCache = software;
+  freezersCache = freezers;
+  const select = document.getElementById("version");
+  const previous = select.value;
+  select.replaceChildren(...software.map(s => {
+    const option = el("option", "", s.version);
+    option.value = s.version;
+    return option;
+  }));
+  if (previous && software.some(s => s.version === previous)) select.value = previous;
+  const checks = document.getElementById("freezer-checks");
+  const checked = new Set([...checks.querySelectorAll("input:checked")].map(i => i.value));
+  checks.replaceChildren(...freezers.map(f => {
+    const label = el("label");
+    const box = el("input");
+    box.type = "checkbox";
+    box.name = "freezer";
+    box.value = f.id;
+    box.checked = checked.has(f.id);
+    label.append(box, " " + f.id + " · " + f.software_version);
+    return label;
+  }));
+}
+
+document.getElementById("start-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const error = document.getElementById("start-error");
+  const button = document.getElementById("start-button");
+  const picked = [...document.querySelectorAll("#freezer-checks input:checked")].map(i => i.value);
+  const body = { version: document.getElementById("version").value };
+  if (picked.length) body.freezer_ids = picked;
+  button.disabled = true;
+  error.hidden = true;
+  try {
+    const response = await fetch("/rollouts", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (response.status === 201) {
+      const rollout = await response.json();
+      document.querySelectorAll("#freezer-checks input").forEach(i => { i.checked = false; });
+      location.hash = `#/rollouts/${rollout.id}`;
+      return;
+    }
+    const message = await apiError(response);
+    const reasons = { 404: "Version not installable: ", 422: "Invalid freezer: ", 409: "Cannot start now: " };
+    error.textContent = (reasons[response.status] || "Rollout not started: ") + message;
+    error.hidden = false;
+  } catch (problem) {
+    error.textContent = "Rollout not started: the service is not reachable.";
+    error.hidden = false;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// ---- Routing and refresh -----------------------------------------------------
+
+const VIEWS = ["dashboard", "rollouts", "rollout"];
+let currentRolloutId = null;
+
+function route() {
+  const hash = location.hash.replace(/^#/, "") || "/";
+  const match = hash.match(/^\/rollouts\/(\d+)$/);
+  let view = "dashboard";
+  if (match) { view = "rollout"; currentRolloutId = Number(match[1]); }
+  else if (hash === "/rollouts") { view = "rollouts"; currentRolloutId = null; }
+  else currentRolloutId = null;
+  for (const name of VIEWS) {
+    const section = document.getElementById(
+      name === "dashboard" ? "view-dashboard" : name === "rollouts" ? "view-rollouts" : "view-rollout");
+    section.hidden = name !== view;
+  }
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("current",
+    a.dataset.nav === (view === "dashboard" ? "dashboard" : "rollouts")));
+  document.getElementById("screen-name").textContent =
+    view === "dashboard" ? "freezers" : "rollouts";
+  refresh();
+}
+
+async function refresh() {
+  const view = VIEWS.find(name => !document.getElementById(
+    name === "dashboard" ? "view-dashboard" : name === "rollouts" ? "view-rollouts" : "view-rollout").hidden);
+  try {
+    if (view === "dashboard") await refreshDashboard();
+    else if (view === "rollouts") { await loadFormOptions(); await renderRolloutList(); }
+    else if (view === "rollout") await renderRollout(currentRolloutId);
   } catch (problem) {
     document.getElementById("synced").textContent = "service not reachable";
   }
 }
-refresh();
+
+window.addEventListener("hashchange", route);
+route();
 setInterval(refresh, 3000);
 </script>
 </body>
