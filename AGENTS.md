@@ -7,8 +7,7 @@ are asked to build is described in `docs/features/`.
 
 - `make install` sets up. `make test`, `make lint` and `make acceptance` must pass
   before you report work as done. None needs Docker or a network.
-- `acceptance/test_rollout.py` fails until the remote software installation feature
-  is built. Any other failing acceptance test is a regression.
+- Any failing acceptance test is a regression.
 - A whole `make acceptance` run takes well under a minute. A rollout test that reports
   "nothing changed for 3.0s" means the rollout stopped moving: no freezer, attempt or
   install command changed. Look for work that does not run, not for a test that is too

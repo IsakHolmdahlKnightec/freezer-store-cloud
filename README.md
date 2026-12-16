@@ -29,7 +29,9 @@ make dev
 
 Starts a stand-in for the store API on port 8100 and the service on
 <http://localhost:8000>. The fake store has ten freezers that behave like the real
-ones, and a technician who asks for maintenance on freezers with software 2.x.
+ones, and a technician who asks for maintenance on freezers with software 2.x. Software
+rollouts can be started from the rollout view on the dashboard; see
+[`docs/remote-software-installation.md`](docs/remote-software-installation.md).
 
 ### With your real store
 
@@ -88,9 +90,8 @@ None of them needs Docker or a network.
 `acceptance/` describes behaviour through the HTTP API of the service only.
 
 - `test_baseline.py` passes today and must keep passing.
-- `test_rollout.py` belongs to the feature in
-  `docs/features/remote-software-installation.md`. **It fails today: the feature is
-  not built yet.** The feature is done when it passes.
+- `test_rollout.py` covers the remote software installation feature described in
+  `docs/features/remote-software-installation.md`. It passes today.
 
 The fake store runs with short timings (an install takes about half a second), so a
 working rollout finishes in a few seconds. A test waiting on a rollout gives up as soon
@@ -104,4 +105,6 @@ make acceptance`.
 
 - `docs/store-api.md`: the store API (fixed).
 - `docs/architecture.md`: how the service is built, its HTTP API, design rules.
+- `docs/remote-software-installation.md`: installing software on the freezers with
+  rollouts: how to use them, their states, the HTTP API and restart behaviour.
 - `docs/features/`: features asked for.

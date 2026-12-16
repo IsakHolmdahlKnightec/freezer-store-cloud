@@ -22,8 +22,9 @@ except its own users, so it can run on a laptop.
 | `db.py` | Tables and `Database`, the only code that touches SQLAlchemy sessions. |
 | `sync.py` | Copies freezer states and new readings from the store API to the database. |
 | `maintenance.py` | Decides pending maintenance requests: checks the technician pass and the request. |
+| `rollout.py` | `RolloutManager`: starts software rollouts and advances them, in memory (`run_once`). |
 | `app.py` | `create_app`, the HTTP API, the dashboard and `Worker`, the background loop. |
-| `static/index.html` | The dashboard: one page that reads the HTTP API. |
+| `static/index.html` | The dashboard: one page that reads the HTTP API, including the rollout view. |
 | `fakestore/world.py` | `FakeStore`: the ten freezers and their behaviour. |
 | `fakestore/app.py` | The store API served from a `FakeStore`; `in_process_api` for tests. |
 
@@ -36,6 +37,10 @@ Every `POLL_INTERVAL_SECONDS` the `Worker` does one pass:
    If a fetch fails, the previous snapshot stays intact.
 2. `Approver.run_once`: fetch the pending maintenance requests, decide each one,
    send the decision to the store API and record it.
+3. `RolloutManager.run_once`: advance the running software rollout one step: send
+   install commands to `pending` freezers and read the install state of the others.
+   Rollouts are kept in memory, not in the database
+   (see [software rollouts](remote-software-installation.md#state-and-restarts)).
 
 A failed pass is logged and shown as `sync_error` in `GET /summary`; the next pass
 tries again.
@@ -55,6 +60,9 @@ defrost warms it a little. Both are computed when the API is asked.
 | `GET /freezers/{id}/readings?limit=` | Readings, newest first |
 | `GET /summary` | Counts, software versions in use, time and error of the last pass |
 | `GET /software` | Installable software, as listed by the store API |
+| `POST /rollouts` | Starts a software rollout (`201`; `404`, `422` or `409` when refused) |
+| `GET /rollouts` | Rollouts, newest first |
+| `GET /rollouts/{id}` | One rollout with the state of each freezer |
 | `GET /maintenance-requests?limit=` | Decided maintenance requests, newest first |
 | `GET /` | Dashboard |
 
