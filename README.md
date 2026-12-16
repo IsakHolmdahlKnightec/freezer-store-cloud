@@ -33,6 +33,15 @@ ones, and a technician who asks for maintenance on freezers with software 2.x. S
 rollouts can be started from the rollout view on the dashboard; see
 [`docs/remote-software-installation.md`](docs/remote-software-installation.md).
 
+### Maintenance approval
+
+A technician's maintenance request is approved only if its pass is valid for this
+store (signed by the service desk with the published key, not expired, for this store
+and a named technician) and its values are in the freezer manual range: setpoint
+−30.0 to −12.0 °C, defrost 5 to 60 minutes (whole minutes). Everything else is
+rejected by default. The rules are in
+[`docs/architecture.md`](docs/architecture.md#approving-maintenance-requests).
+
 ### With your real store
 
 Copy `.env.example` to `.env` and fill in the store endpoint and token you got at
