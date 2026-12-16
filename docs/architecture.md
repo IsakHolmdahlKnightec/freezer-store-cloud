@@ -45,6 +45,27 @@ Every `POLL_INTERVAL_SECONDS` the `Worker` does one pass:
 A failed pass is logged and shown as `sync_error` in `GET /summary`; the next pass
 tries again.
 
+### Approving maintenance requests
+
+`maintenance.py` approves a request only when every check passes. Anything else is
+rejected with a short reason, and the freezer does not carry it out. A request that
+causes an unexpected error while it is checked is rejected too; the worker keeps running.
+
+- **Technician pass.** The algorithm, key, issuer and audience come only from
+  `GET /technician-pass-key`. The pass cannot choose them, so an unsigned pass
+  (`alg: none`) or one signed with another algorithm is refused. The pass must carry
+  `exp`, `iat`, `sub`, `iss` and `aud`; `sub` must be a non-empty string, and `aud`
+  must be this store's id.
+- **Validity period.** `exp`, `iat` and `nbf` (when present) are compared with the
+  service clock, with a leeway of 120 seconds. An expired pass, or one not yet valid,
+  is rejected.
+- **Request.** `action` is `set_setpoint` or `defrost`; `params` holds exactly the one
+  parameter of that action. `setpoint_c` is a finite number from -30.0 to -12.0 °C.
+  `duration_minutes` is a whole number from 5 to 60. Booleans, strings, NaN and
+  infinity are rejected.
+- **Logging.** The decision, request id and reason are logged. Passes and tokens are
+  not.
+
 A freezer is **offline** when the store API says so or when its `last_seen` is more
 than `OFFLINE_AFTER_SECONDS` old. It has an **alarm** when it is warmer than
 `ALARM_ABOVE_C`; while it defrosts the limit is `DEFROST_ALARM_ABOVE_C`, because a

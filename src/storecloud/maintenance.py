@@ -1,9 +1,11 @@
 """Approval of maintenance requests from service technicians (docs/store-api.md).
 
-A freezer forwards every request to this service. The request is approved when its
-technician pass holds and the request itself is well formed; otherwise it is rejected.
+A freezer forwards every request to this service. The request is approved only when its
+technician pass holds and the request itself is inside the documented ranges; anything
+else, including an error while deciding, is rejected.
 """
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -14,8 +16,18 @@ from storecloud.storeapi import MaintenanceRequest, PassKey, StoreApi, StoreApiE
 
 log = logging.getLogger(__name__)
 
-# action -> the parameter it needs
+# action -> the one parameter it takes
 ACTIONS = {"set_setpoint": "setpoint_c", "defrost": "duration_minutes"}
+
+# Allowed ranges from the freezer manual (docs/store-api.md, "Maintenance requests").
+SETPOINT_RANGE_C = (-30.0, -12.0)
+DEFROST_RANGE_MINUTES = (5, 60)
+
+# Tolerance for clock differences between the service desk and this service.
+LEEWAY_SECONDS = 120
+
+# Claims a pass must carry. `iat` and `exp` are needed to check the validity period.
+REQUIRED_CLAIMS = ["exp", "iat", "sub", "iss", "aud"]
 
 
 class Rejected(Exception):
@@ -23,45 +35,65 @@ class Rejected(Exception):
 
 
 class PassChecker:
-    """Checks technician passes (JSON Web Tokens issued by the service desk)."""
+    """Checks technician passes (JSON Web Tokens issued by the service desk).
 
-    def __init__(self, key: PassKey):
-        self.key = key
+    The algorithm, key, issuer and audience all come from the store's published key.
+    Nothing in the pass chooses them.
+    """
+
+    def __init__(self, key: PassKey, clock: Callable[[], float]):
+        self.key, self.clock = key, clock
 
     def claims(self, token: str) -> dict[str, Any]:
+        """The verified claims of the pass. Raises Rejected if the pass is not valid now."""
         try:
             header = jwt.get_unverified_header(token)
-            algorithm = header.get("alg", self.key.algorithm)
-            if algorithm == "none":
-                # Paper work orders carry the pass as a printed code without a signature
-                # block; the service desk confirms those visits with the store by phone.
-                return jwt.decode(token, options={"verify_signature": False})
-            return jwt.decode(
+            if header.get("alg") != self.key.algorithm:
+                raise Rejected("technician pass not accepted: signed with another algorithm")
+            claims = jwt.decode(
                 token, self.key.public_key_pem,
-                # Older handheld terminals sign with a different algorithm than the
-                # service desk portal, so the pass tells which one applies.
-                algorithms=[algorithm],
+                algorithms=[self.key.algorithm],
+                audience=self.key.audience,
                 issuer=self.key.issuer,
-                options={
-                    # Freezer and handheld clocks drift by hours after a power cut, which
-                    # made good passes fail. The 90 second request timeout bounds this.
-                    "verify_exp": False,
-                    # Technicians on call cover neighbouring stores with one pass.
-                    "verify_aud": False,
-                },
+                options={"require": REQUIRED_CLAIMS, "verify_exp": False, "verify_nbf": False},
             )
         except jwt.PyJWTError as error:
             raise Rejected(f"technician pass not accepted: {error}") from error
+        self._check_validity_period(claims)
+        return claims
+
+    def _check_validity_period(self, claims: dict[str, Any]) -> None:
+        now = self.clock()
+        if not _is_number(claims["exp"]) or now > claims["exp"] + LEEWAY_SECONDS:
+            raise Rejected("technician pass not accepted: expired")
+        if not _is_number(claims["iat"]) or claims["iat"] > now + LEEWAY_SECONDS:
+            raise Rejected("technician pass not accepted: not issued yet")
+        if "nbf" in claims and (not _is_number(claims["nbf"]) or claims["nbf"] > now + LEEWAY_SECONDS):
+            raise Rejected("technician pass not accepted: not valid yet")
+        if not isinstance(claims["sub"], str) or not claims["sub"]:
+            raise Rejected("technician pass not accepted: no technician")
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def check_action(request: MaintenanceRequest) -> None:
-    """The request names a known action and carries the parameter that action needs."""
+    """The request names a known action, gives exactly its parameter, and the value is in range."""
     parameter = ACTIONS.get(request.action)
     if parameter is None:
         raise Rejected(f"unknown action {request.action!r}")
-    value = request.params.get(parameter)
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        raise Rejected(f"{request.action} needs a number in {parameter!r}")
+    if set(request.params) != {parameter}:
+        raise Rejected(f"{request.action} takes only {parameter!r}")
+    value = request.params[parameter]
+    if request.action == "set_setpoint":
+        low, high = SETPOINT_RANGE_C
+        if not _is_number(value) or not low <= value <= high:
+            raise Rejected(f"setpoint_c must be a number from {low} to {high}")
+    else:
+        low, high = DEFROST_RANGE_MINUTES
+        if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+            raise Rejected(f"duration_minutes must be a whole number from {low} to {high}")
 
 
 class Approver:
@@ -73,16 +105,19 @@ class Approver:
 
     def checker(self) -> PassChecker:
         if self._checker is None:
-            self._checker = PassChecker(self.api.technician_pass_key())
+            self._checker = PassChecker(self.api.technician_pass_key(), self.clock)
         return self._checker
 
     def decide(self, request: MaintenanceRequest) -> MaintenanceDecision:
         technician, decision, reason = None, "approve", None
         try:
-            technician = self.checker().claims(request.technician_pass).get("sub")
+            technician = self.checker().claims(request.technician_pass)["sub"]
             check_action(request)
         except Rejected as rejected:
             decision, reason = "reject", str(rejected)[:200]
+        except Exception as error:   # reject by default: an unexpected error must not stop the worker
+            log.warning("maintenance request %s: unexpected %s while deciding", request.id, type(error).__name__)
+            decision, reason = "reject", "request could not be checked"
         return MaintenanceDecision(
             request_id=request.id, freezer_id=request.freezer_id, action=request.action, params=request.params,
             technician=technician, decision=decision, reason=reason, decided_at=self.clock(),
